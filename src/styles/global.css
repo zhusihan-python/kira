@@ -649,6 +649,7 @@ h3 {
 .prose code {
   font-family: var(--mono);
   font-size: 0.85em;
+  overflow-wrap: anywhere;
   background: var(--paper-soft);
   border: 1px solid var(--line);
   border-radius: 2px;
@@ -764,6 +765,119 @@ h3 {
   .article-layout {
     grid-template-columns: minmax(0, 42rem) 12rem;
   }
+}
+
+.sonic-stack,
+.sonic-report {
+  margin: 1.5rem 0;
+}
+
+.sonic-stack {
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--paper-soft);
+  font-size: 0.9rem;
+}
+
+.sonic-stack figcaption {
+  font-weight: 650;
+}
+
+.sonic-request,
+.sonic-services {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.75rem;
+  text-align: center;
+  margin-top: 0.75rem;
+}
+
+.sonic-stack span {
+  display: block;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+}
+
+.sonic-request > div {
+  position: relative;
+  padding: 0.6rem 0.25rem;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 0.25rem;
+}
+
+.sonic-request > div + div::before {
+  content: "→";
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  width: 1.75rem;
+  transform: translateY(-50%);
+  color: var(--accent-deep);
+}
+
+.sonic-host {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0 1.25rem;
+  flex-wrap: wrap;
+  margin: 1rem -1rem -1rem;
+  padding: 0.8rem;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 0.5rem 0.5rem;
+  background: var(--accent-wash);
+  text-align: center;
+}
+
+@media (max-width: 36rem) {
+  .sonic-request,
+  .sonic-services {
+    grid-template-columns: 1fr;
+  }
+
+  .sonic-services {
+    gap: 0.25rem;
+  }
+
+  .sonic-request > div,
+  .sonic-services > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding-inline: 0.5rem;
+  }
+
+  .sonic-request > div + div::before {
+    content: "↓";
+    top: auto;
+    right: 50%;
+    bottom: 100%;
+    line-height: 1.75rem;
+    transform: translateX(50%);
+  }
+}
+
+.sonic-report img {
+  display: block;
+  border: 1px solid var(--line);
+}
+
+.sonic-report figcaption {
+  margin-top: 0.4rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.sonic-script summary {
+  cursor: pointer;
+  color: var(--accent-deep);
+  font-weight: 600;
+}
+
+.prose:has(.sonic-script) pre code {
+  white-space: pre-wrap;
 }
 
 .media-structure,
