@@ -21,13 +21,6 @@ const projectTitle = (id: string) => projects.find((p) => p.id === id)?.data.tit
       </p>
     </header>
     <ul class="note-list" style="margin-top: 2rem;">
-      <li>
-        <p class="kicker" style="margin-bottom: 0.25rem;">交互课程 · 7 阶段 · 41 课</p>
-        <h3><a href="/sonic/">Sonic 云测试平台架构课</a></h3>
-        <p style="color: var(--ink-soft); max-width: var(--measure); margin: 0.25rem 0 0.5rem;">
-          从浏览器发起一次测试，跟着交互图解和源码看任务怎样到达手机、结果怎样写入报告，再用两批实验数据判断性能是否退化。
-        </p>
-      </li>
       {
         notes.map((note) => (
           <li>

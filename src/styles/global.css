@@ -342,7 +342,7 @@ h3 {
   gap: 1.25rem;
 }
 
-/* 项目列表：四个项目 2x2；重点区两张等宽；手机单列。 */
+/* 项目列表与重点区使用两列等宽卡片，手机单列。 */
 .featured-grid {
   display: grid;
   grid-template-columns: 1fr;
@@ -406,6 +406,14 @@ h3 {
   font-size: 0.7rem;
   letter-spacing: 0.08em;
   color: var(--muted);
+}
+
+.card .course-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  font: 600 0.88rem/1.6 var(--sans);
+  letter-spacing: normal;
 }
 
 /* 重点卡片内的流程示意（短标签，非运行截图） */

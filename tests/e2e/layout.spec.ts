@@ -9,6 +9,7 @@ const pages = [
   '/projects/testhub/',
   '/projects/mindforge/',
   '/projects/perfcat/',
+  '/projects/sonic/',
   '/notes/executor-crash-classification/',
   '/notes/android-control-feedback/',
 ];

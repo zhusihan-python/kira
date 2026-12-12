@@ -15,6 +15,7 @@ const projects = defineCollection({
     summary: z.string(),
     highlights: z.array(z.string()).default([]),
     flowSteps: z.array(z.string()).default([]),
+    course: z.object({ href: z.string(), label: z.string() }).optional(),
     repository: z.url().optional(),
     publicSource: z.boolean().default(false),
     links: z

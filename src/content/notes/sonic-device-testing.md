@@ -1,7 +1,7 @@
 ---
 title: 用 Sonic 跑通 Redmi 和 iPhone 真机回归
 date: "2026-12-11"
-relatedProject: Sonic
+relatedProject: sonic
 sourceNote: Sonic v2.7.2 · Redmi 与 iPhone 13 真机报告
 summary: 同一条用例再跑一次，Redmi 可能已经亮屏，iPhone 也可能停在设置子页。两台真机上的失败让我把起点处理写进用例，再用严格的标题断言验证结果。
 ---

@@ -22,7 +22,7 @@ const notes = (await getCollection('notes'))
   .filter((n) => n.data.relatedProject === project.id)
   .sort((a, b) => b.data.date.localeCompare(a.data.date));
 
-const { title, subtitle, category, projectType, status, summary, highlights, flowSteps, repository, publicSource, links } =
+const { title, subtitle, category, projectType, status, summary, course, highlights, flowSteps, repository, publicSource, links } =
   project.data;
 ---
 
@@ -37,6 +37,7 @@ const { title, subtitle, category, projectType, status, summary, highlights, flo
       <span class="dt">REPO</span>
       <span>{publicSource ? '公开（GitHub）' : '私有（仅记录）'}</span>
     </p>
+    {course && <div class="cta-row"><a class="button primary" href={course.href}>{course.label} →</a></div>}
     {flowSteps.length > 0 && <FlowDiagram steps={flowSteps} />}
   </section>
 
@@ -48,7 +49,7 @@ const { title, subtitle, category, projectType, status, summary, highlights, flo
       {
         notes.length > 0 && (
           <>
-            <h2>相关实践记录</h2>
+            <h2 id="notes">相关实践记录</h2>
             <ul>
               {notes.map((note) => (
                 <li>

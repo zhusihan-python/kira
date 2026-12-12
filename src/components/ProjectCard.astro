@@ -8,7 +8,7 @@ interface Props {
 }
 
 const { project, showFlow = false } = Astro.props;
-const { title, subtitle, category, summary, flowSteps } = project.data;
+const { title, subtitle, category, summary, course, flowSteps } = project.data;
 const stepNames = flowSteps.map((step) => step.split('：')[0]);
 ---
 
@@ -29,5 +29,12 @@ const stepNames = flowSteps.map((step) => step.split('：')[0]);
       </div>
     )
   }
-  <p class="card-foot">{project.data.status}</p>
+  {course ? (
+    <p class="card-foot course-links">
+      <a href={course.href}>{course.label} →</a>
+      <a href={`/projects/${project.id}/#notes`}>实践记录 →</a>
+    </p>
+  ) : (
+    <p class="card-foot">{project.data.status}</p>
+  )}
 </article>

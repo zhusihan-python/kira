@@ -1,7 +1,7 @@
 ---
 title: 在 Mac 上从源码部署 Sonic，怎样确认后台就绪？
 date: "2026-12-11"
-relatedProject: Sonic
+relatedProject: sonic
 sourceNote: Sonic v2.7.2 · Apple Silicon Mac 构建与部署记录
 summary: 首页返回了 200，控制台却一直提示「后台准备中」。排查这次 503 后，我在启动时多做了一项检查，从 Web 入口请求 Controller 的 OpenAPI 文档。
 ---
