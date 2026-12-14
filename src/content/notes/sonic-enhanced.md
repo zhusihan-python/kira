@@ -1,6 +1,6 @@
 ---
 title: "用 Sonic 追查多出的 37 MiB"
-date: "2026-12-14"
+date: "2026-10-13"
 relatedProject: "sonic"
 sourceNote: "Sonic v2.7.2 增强版 · Redmi 真机采样归档与采集故障回放"
 summary: "课程浏览的功能断言全部通过，主进程内存却多占了 37.22 MiB。给 Sonic 加上 Android 性能回归和只读诊断助手后，我用 40 轮实测验证了缩略图的效果，也找到了规则和大模型共同误判一次采样中断的原因。"
