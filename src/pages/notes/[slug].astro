@@ -62,7 +62,7 @@ const toc = (note.body ?? '')
     </header>
 
     <div class="article-layout" style="margin-top: 2.5rem;">
-      <article class="prose">
+      <article class="prose" data-copy-code={note.id === 'sonic-linux-native' ? '' : undefined}>
         <Content />
         {
           project && (
@@ -89,6 +89,29 @@ const toc = (note.body ?? '')
 </BaseLayout>
 
 <script>
+  document.querySelectorAll<HTMLElement>('[data-copy-code] pre').forEach((pre) => {
+    const code = pre.querySelector('code');
+    if (!code || !navigator.clipboard) return;
+
+    const bar = document.createElement('div');
+    bar.className = 'snippet-bar';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = '复制代码';
+    button.setAttribute('aria-live', 'polite');
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(code.textContent ?? '');
+        button.textContent = '已复制';
+      } catch {
+        button.textContent = '请手动复制';
+      }
+      setTimeout(() => { button.textContent = '复制代码'; }, 2000);
+    });
+    bar.append(pre.dataset.language?.toUpperCase() ?? '', button);
+    pre.before(bar);
+  });
+
   const steps = [
     {
       caption: '缓存命中：先恢复 A 和 C，B 留待补齐。',

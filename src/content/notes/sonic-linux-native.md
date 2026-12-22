@@ -1,132 +1,206 @@
 ---
-title: "不用 Docker，在 Linux 上部署 Sonic 并接入 Mac Agent"
+title: "不用 Docker，在 Ubuntu 上从零部署 Sonic 并接入 Android 真机"
 date: "2026-12-18"
 relatedProject: "sonic"
-sourceNote: "Sonic v2.7.2 · Ubuntu 24.04 迁移记录与 Redmi 真机报告"
-summary: "我停掉六个容器，让 Ubuntu 直接运行 Sonic 和 MySQL，手机仍插在 Mac 上。用云端下发的时钟用例跑出第 12 份报告后，我又从 HTTPS 入口读回了那张 55,877 字节的秒表截图。"
+sourceNote: "Sonic v2.7.2 · Ubuntu 24.04 原生部署与 Redmi 真机记录"
+summary: "先在 Linux 上跑通控制台，能登录、能新建项目，再把 USB 手机接到 Mac 上跑第一条用例。每一步都有检查办法，遇到「后台准备中」也能分清该查网关、数据库还是手机。"
 ---
 
-## 手机留在 Mac 上
+**只想部署平台，做到第 6 步就可以停。** 此时即使手边没有手机，你也能在浏览器里登录 Sonic、新建项目。要看到第一份带截图的真机报告，再做第 7、8 步。
 
-手机插在我的 Mac 上，我想从另一台电脑发起测试，打开报告就能看到 Redmi 上的秒表页面。腾讯云轻量服务器保存用例、调度任务，Mac 通过 USB 操作手机，发起测试的电脑只需打开浏览器。
-
-[上一次部署](/notes/sonic-macos-deploy/)把控制台和 Agent 放在同一台 Mac 上，报告里指向 `127.0.0.1` 的截图地址可以直接打开。把浏览器换到另一台电脑后，同一个地址就指向了那台电脑自己。**谁在访问这个地址**，决定了哪一段需要转发。
+[安装环境](#1-准备-ubuntu-和两个终端) · [检查后台](#5-配置-nginx-并验证两个接口) · [接入手机](#7-在-mac-上接入-android-手机) · [按现象排错](#卡在哪一步就查哪一层)
 
 <figure class="sonic-stack">
-  <figcaption>从浏览器到真机</figcaption>
+  <figcaption>先跑通上面这条路，再接手机</figcaption>
   <div class="sonic-request">
-    <div><strong>浏览器</strong><span>提交套件</span></div>
-    <div><strong>Ubuntu</strong><span>Controller 下发任务</span></div>
-    <div><strong>Mac</strong><span>Agent 驱动手机</span></div>
+    <div><strong>本机浏览器</strong><span>打开 13072</span></div>
+    <div><strong>SSH 隧道</strong><span>转发到 Ubuntu</span></div>
+    <div><strong>Linux 平台</strong><span>登录、调度、存报告</span></div>
   </div>
   <div class="sonic-request">
-    <div><strong>Mac</strong><span>上传秒表截图</span></div>
-    <div><strong>Folder</strong><span>保存并返回图片</span></div>
-    <div><strong>浏览器</strong><span>在报告中显示图片</span></div>
+    <div><strong>Android 手机</strong><span>USB 连接</span></div>
+    <div><strong>Mac Agent</strong><span>执行步骤、上传截图</span></div>
+    <div><strong>Linux 平台</strong><span>接收结果和附件</span></div>
   </div>
-  <div class="sonic-host"><strong>连接方向</strong><span>Mac 主动连到云端，任务沿已建立的连接下发</span></div>
+  <div class="sonic-host"><strong>只需 SSH 入站</strong><span>平台和数据库端口都留在服务器本机</span></div>
 </figure>
 
-我先在 Ubuntu 上恢复旧报告，再接入原版 Agent 跑出一份新报告，最后才加 HTTPS 入口和远控扩展。这样每一步都能单独验收。云端的 Server 和主控制台取自官方 v2.7.2，[性能回归和报告助手](/notes/sonic-enhanced/)留在 Mac 本地的增强版里。
+我最初从 Docker 迁移时，旧库里已经有账号和用例。第一次安装恰好缺这两样。下面按**全新、单人使用的 Ubuntu 24.04 LTS x86_64 测试机**来写，用系统自带的 MySQL 和 Nginx 服务。原机器的迁移记录和实测数字放在文末。已有业务或旧 Sonic 数据的机器，请先看文末的迁移说明。
 
-## 停容器前先划定回退点
+## 1 准备 Ubuntu 和两个终端
 
-这台服务器已有一套 Docker 部署，旧库里有 11 份报告。迁移时我把数据库和附件当作一份备份来处理。报告里的截图链接保存在库里，图片本身由 [Folder 从工作目录读取](https://github.com/SonicCloudOrg/sonic-server/blob/v2.7.2/sonic-server-folder/src/main/java/org/cloud/sonic/folder/config/WebConfig.java#L19-L20)。
+准备一个能用 SSH 登录、有 `sudo` 权限的普通用户。建议留出 4 GiB 以上内存和 10 GiB 可用磁盘，服务器需要能下载 GitHub、Maven Central、Node.js 和 npm 的依赖。云防火墙只允许自己的来源访问 SSH。下面用 `ubuntu@你的服务器地址` 代表你的登录目标，执行前替换用户名和地址。
 
-1. 等套件跑完、远控退出，暂停调度。先停 Web 和四个 Java 容器，留下 MySQL 5.7 做一致性导出。
-2. 保存 SQL、逐表行数、配置、附件和文件校验值，再停 MySQL 容器。六个容器和原数据卷都保留。
-3. 在 Ubuntu 24.04 x86_64 上为 MySQL 8.0.46 [初始化独立数据目录](https://dev.mysql.com/doc/refman/8.0/en/data-directory-initialization.html)。先只开私有 Unix 套接字，设置管理密码，给应用单独建用户，授权范围限于业务库。导入 SQL 后再启用回环监听。
-4. 把 `imageFiles`、`keepFiles`、`recordFiles` 和 `packageFiles` 放回 Java 服务的工作目录。逐表比较，37 张表的行数都相同，另外校验了 4 个历史截图文件。
+- **终端 A** 在自己电脑上执行 `ssh ubuntu@你的服务器地址`，核对服务器指纹并登录。第 1 至 5 步都在这个窗口的 Ubuntu 上执行。使用 Bash，逐块执行，看到报错先停下。
+- **终端 B** 开在自己的电脑上，第 6 步用它转发端口。浏览器也在这台电脑上打开。
+- 如果第 7 步要接手机，建议从一开始就用接手机的 Mac 作为这台电脑。
 
-旧卷能恢复到第 11 份报告。新环境开始接收写入后，要回退就得再次停写，备份新增数据和附件，明确哪些需要带回旧库。这次两份备份都在同一台机器上，主机损坏时还需要异机备份。
-
-## 为什么写不进一个表情
-
-新库默认字符集已经是 `utf8mb4`。我照着步骤表的字段定义建了一张临时表，写入 `Hello مرحبا 🙂`，MySQL 却返回了错误 1366。原来导入的 SQL 保留了旧列的定义。[utf8mb3](https://dev.mysql.com/doc/refman/8.0/en/charset-unicode-utf8mb3.html) 无法表示末尾这个表情。
-
-在目标库中可以直接查列。下面把范围缩到这次涉及的四张表。
-
-```sql
-SELECT TABLE_NAME, COLUMN_NAME, CHARACTER_SET_NAME, COLLATION_NAME
-FROM information_schema.COLUMNS
-WHERE TABLE_SCHEMA = DATABASE()
-  AND TABLE_NAME IN ('steps', 'elements', 'global_params', 'result_detail')
-  AND CHARACTER_SET_NAME IS NOT NULL
-ORDER BY TABLE_NAME, ORDINAL_POSITION;
-```
-
-我再次备份新库，暂停 Controller，把这四张表的文本列转成 `utf8mb4`，排序规则选用 `utf8mb4_general_ci`。随后复核 37 张表的行数，按 5 个相关列的定义重建临时表，写入、读回的字节一致。这个测试只操作临时表。
-
-<details class="sonic-script">
-<summary>查看单表转换示例和执行前的检查</summary>
-
-先在副本核对索引长度、唯一值和字段类型，安排停写窗口。[MySQL 的整表转换](https://dev.mysql.com/doc/refman/8.0/en/alter-table.html)可能改变文本列的类型。这里只展示本次处理的一张表。
-
-```sql
-SHOW CREATE TABLE steps;
-ALTER TABLE steps CONVERT TO CHARACTER SET utf8mb4
-  COLLATE utf8mb4_general_ci;
-SHOW CREATE TABLE steps;
-```
-
-</details>
-
-## 在 Linux 构建三个工程
-
-我从 [Server](https://github.com/SonicCloudOrg/sonic-server/tree/v2.7.2)、[Web](https://github.com/SonicCloudOrg/sonic-client-web/tree/v2.7.2) 和 [Agent](https://github.com/SonicCloudOrg/sonic-agent/tree/v2.7.2) 的同一标签导出干净源码。构建机是 x86_64，接手机的是 Apple Silicon Mac，所以 Agent 的目标平台选 `macosx-arm64`。
-
-我用 OpenJDK 17、Maven 3.8.7 和 Node 16.20.2，只有编译旧版 Web 时才用到 Node。下面把导出源码的过程简化成在 Ubuntu 空目录克隆标签。镜像配置沿用本机 Maven 的 `settings.xml`。
+在终端 A 检查系统、资源和端口。
 
 ```bash
-set -euo pipefail
-for repo in sonic-server sonic-client-web sonic-agent; do
-  git clone --depth 1 --branch v2.7.2 \
-    "https://github.com/SonicCloudOrg/$repo.git" "$repo"
-  git -C "$repo" rev-parse --short HEAD
-done
-
-sed -i 's/SONIC_VERSION/2.7.2/g' sonic-{server,agent}/pom.xml
-sed -i 's/SONIC_VERSION/v2.7.2/g' sonic-client-web/index.html
-
-(cd sonic-server && mvn -B -ntp -Dmaven.test.skip=true package)
-(cd sonic-agent && mvn -B -ntp -Dmaven.test.skip=true \
-  -Dplatform=macosx-arm64 package)
-(cd sonic-client-web && HUSKY=0 npm ci --no-fund --no-audit \
-  && npm run build)
+uname -m
+. /etc/os-release && echo "$PRETTY_NAME"
+free -h
+df -h /opt
+sudo ss -lntp | grep -E ':(80|3306|1307[2-5]|18761)\b'
 ```
 
-三个提交依次为 `dcd925a`、`0ca245d`、`acae68d`。打包跳过了 Maven 测试，运行结果靠下面的接口和真机检查确认。构建时遇到两次中断。
+确认架构为 `x86_64`。最后一条在空机上通常没有输出。若有占用，先查清服务归属，尤其不要直接覆盖现有数据库或网站。安装依赖后，停用 Ubuntu 随包启用的默认欢迎页。
 
-- **Agent 缺 Android 依赖。** [Agent 的 POM](https://github.com/SonicCloudOrg/sonic-agent/blob/v2.7.2/pom.xml#L141) 声明了 `google` 仓库。我把所有请求都送去了 Central 镜像。按 [Maven 镜像匹配规则](https://maven.apache.org/guides/mini/guide-mirror-settings.html)把通用镜像的 `mirrorOf` 改成 `*,!google`，给 `google` 单独配镜像后构建通过。
-- **Web 编译被中断。** 构建进程组碰到了 1,100 MiB 的限制。我保留已经安装的依赖，把该组限额调到 2,100 MiB，单独重跑 `npm run build`，得到 `dist/index.html`。这是这台机器的实测值。
+```bash
+sudo apt update
+sudo apt install -y git curl ca-certificates xz-utils openssl python3 \
+  openjdk-17-jdk-headless maven mysql-server nginx
+sudo systemctl enable --now mysql nginx
+if [ -L /etc/nginx/sites-enabled/default ]; then
+  sudo unlink /etc/nginx/sites-enabled/default
+fi
+sudo nginx -t && sudo systemctl reload nginx
+mvn -version
+sudo mysql -e 'SELECT VERSION();'
+```
 
-## 让 systemd 接管六个服务
+**检查**　Maven 输出中的 Java 版本应为 17，MySQL 应为 8.0。这里用的是 [Ubuntu 的 MySQL 安装方式](https://ubuntu.com/server/docs/how-to/databases/install-mysql/)，管理员通过本机套接字登录。若 `sudo mysql` 已要求旧密码，先确认这是不是一台已有数据的机器。
 
-我在 `/opt/sonic-native/` 下建了三个目录。`app/` 存放四个模块各自 `target/` 下的可执行 JAR，`web/` 存放前端 `dist/` 里的文件，`runtime/` 存放恢复的附件和运行日志。MySQL、Java 和 Nginx 分别用独立的系统用户运行。下表是这台单机的端口分配，都只监听回环地址。
+## 2 编译后端和控制台
 
-| 服务 | 端口 | 用途 |
-| --- | --- | --- |
-| MySQL | 13306 | 旧库导入和新结果写入 |
-| Eureka | 18761 | 服务注册与发现 |
-| Gateway | 13073 | 接收 Nginx 转发的请求 |
-| Controller | 13074 | 登录、调度、报告 |
-| Folder | 13075 | 截图和附件 |
-| Nginx | 13072 | Vue 页面和 API 入口 |
+在终端 A 用普通用户构建。固定 [Server](https://github.com/SonicCloudOrg/sonic-server/tree/v2.7.2) 和 [Web](https://github.com/SonicCloudOrg/sonic-client-web/tree/v2.7.2) 为同一个标签。这里用 Git 获取源码，Server [发布包](https://github.com/SonicCloudOrg/sonic-server/blob/v2.7.2/.github/workflows/release.yml)主要装的是 Compose 文件，里面找不到下面要用的四个 JAR。
 
-从 [Compose 的环境变量清单](https://github.com/SonicCloudOrg/sonic-server/blob/v2.7.2/docker-compose.yml)迁过来时，我先把容器服务名换成 `127.0.0.1`，再分清两个容易填反的端口。
+```bash
+mkdir -p "$HOME/sonic-build"
+cd "$HOME/sonic-build"
+git clone --depth 1 --branch v2.7.2 https://github.com/SonicCloudOrg/sonic-server.git
+git clone --depth 1 --branch v2.7.2 https://github.com/SonicCloudOrg/sonic-client-web.git
+git -C sonic-server rev-parse --short=7 HEAD
+git -C sonic-client-web rev-parse --short=7 HEAD
+```
 
-- `SERVER_PORT` 是 [Spring Boot 自己的监听端口](https://docs.spring.io/spring-boot/docs/3.0.3/reference/htmlsingle/#howto.webserver.change-port)。例如 Folder 在这里填 `13075`。
-- `SONIC_SERVER_HOST` 和 `SONIC_SERVER_PORT` 用来拼出[附件访问地址](https://github.com/SonicCloudOrg/sonic-server/blob/v2.7.2/sonic-server-common/src/main/resources/application-sonic-server-folder.yml)。这里填 `127.0.0.1` 和 `13072`，让请求经过 Nginx。
+我用的两个提交分别以 `dcd925a` 和 `0ca245d` 开头。切到标签时出现 `detached HEAD` 提示是正常的。先替换版本占位符，再打包后端。
 
-<details class="sonic-script">
-<summary>展开查看 Java 服务模板和配置拆分</summary>
+```bash
+cd "$HOME/sonic-build"
+sed -i 's/SONIC_VERSION/2.7.2/g' sonic-server/pom.xml
+sed -i 's/SONIC_VERSION/v2.7.2/g' sonic-client-web/index.html
+(cd sonic-server && mvn -B -ntp -Dmaven.test.skip=true package)
+```
 
-四个 Java 服务共用 `sonic-native@.service`。以 `sonic-native@folder` 为例，systemd 会将 `%i` 展开成 `folder`，读取 `folder.env`，启动 `sonic-server-folder.jar`。以下摘出与启动有关的部分，先准备好运行用户、目录和各实例的配置文件。
+看到 **BUILD SUCCESS** 再编译前端。上面跳过了 Maven 测试，稍后还要检查服务。若报 `Could not transfer artifact`，先看错误中具体的仓库地址。如果下载的 POM 以 HTML 开头，检查代理或 [Maven 镜像配置](https://maven.apache.org/guides/mini/guide-mirror-settings.html)，修正后在 `sonic-server` 目录用 `mvn -U -B -ntp -Dmaven.test.skip=true package` 重试。
 
-```ini
+旧版 Web 沿用我构建时的 Node 16.20.2。这个版本[已停止维护](https://nodejs.org/en/about/previous-releases)，只在下面的子进程里使用，下载后按[官方校验值](https://nodejs.org/download/release/v16.20.2/SHASUMS256.txt)检查。
+
+```bash
+(
+  set -e
+  cd "$HOME/sonic-build"
+  pkg=node-v16.20.2-linux-x64
+  curl -fLO "https://nodejs.org/dist/v16.20.2/$pkg.tar.xz"
+  echo "874463523f26ed528634580247f403d200ba17a31adf2de98a7b124c6eb33d87  $pkg.tar.xz" | sha256sum -c -
+  tar -xf "$pkg.tar.xz"
+  export PATH="$PWD/$pkg/bin:$PATH"
+  cd sonic-client-web
+  HUSKY=0 npm ci --no-fund --no-audit
+  npm run build
+)
+```
+
+**检查**　下面应列出四个 JAR 和一个 `index.html`。其中 `common` 是共享依赖，不单独启动。
+
+```bash
+cd "$HOME/sonic-build"
+for part in eureka gateway controller folder; do
+  ls -lh "sonic-server/sonic-server-$part/target/sonic-server-$part.jar"
+done
+ls -lh sonic-client-web/dist/index.html
+```
+
+**我踩过的坑**　Web 编译到一半只打印了 `Killed`。当时进程组限额是 1,100 MiB，调到 2,100 MiB 后才成功。遇到这个现象，先用 `sudo journalctl -k -b | grep -iE 'oom|killed process'` 查内存记录。有进程组限额时，即使 `free -h` 还有余量也可能被终止。依赖已经装好就只需在同一 Node 环境重跑 `npm run build`。
+
+## 3 建数据库并生成配置
+
+下面分开存放程序、数据和密钥。Java 进程用 `sonicnative` 账号运行，只需要写入 `runtime`。Nginx 读取的是 `dist` **里面的文件**，最终应该有 `web/index.html`。
+
+```bash
+(
+  set -e
+  cd "$HOME/sonic-build"
+  id sonicnative >/dev/null 2>&1 || sudo useradd --system --user-group \
+    --home-dir /opt/sonic-native --shell /usr/sbin/nologin sonicnative
+  sudo install -d -m 755 /opt/sonic-native/{app,web}
+  sudo install -d -m 750 -o sonicnative -g sonicnative \
+    /opt/sonic-native/runtime{,/logs,/imageFiles,/keepFiles,/recordFiles,/packageFiles}
+  for part in eureka gateway controller folder; do
+    jar="sonic-server-$part.jar"
+    sudo install -m 644 "sonic-server/sonic-server-$part/target/$jar" /opt/sonic-native/app/
+  done
+  sudo cp -R sonic-client-web/dist/. /opt/sonic-native/web/
+  sudo chmod -R a+rX /opt/sonic-native/web
+  sudo -u www-data test -r /opt/sonic-native/web/index.html
+  echo 'Web files ready'
+)
+```
+
+**以下只在空机执行一次。** 先运行 `sudo mysql -e "SHOW DATABASES LIKE 'sonic';"`，有结果就停下。下一段会创建空库、[只对这个库授权的应用账号](https://dev.mysql.com/doc/refman/8.0/en/creating-accounts.html)，以及四个服务的配置。密码在服务器上随机生成，无需把密码粘进命令。执行完不要公开配置或完整日志。
+
+```bash
+sudo bash <<'SETUP'
+set -euo pipefail
+umask 077
+mkdir /etc/sonic-native
+cd /etc/sonic-native
+dbpass=$(openssl rand -hex 24)
+cat > discovery.env <<EOF
+SONIC_EUREKA_HOST=127.0.0.1
+SONIC_EUREKA_PORT=18761
+SONIC_EUREKA_USERNAME=sonic
+SONIC_EUREKA_PASSWORD=$(openssl rand -hex 24)
+EOF
+cat > app.env <<EOF
+SECRET_KEY=$(openssl rand -hex 32)
+EXPIRE_DAY=14
+SONIC_SERVER_HOST=127.0.0.1
+SONIC_SERVER_PORT=13072
+EOF
+echo SERVER_PORT=18761 > eureka.env
+for pair in gateway:13073 controller:13074 folder:13075; do
+  file="${pair%:*}.env"
+  cp app.env "$file"
+  echo "SERVER_PORT=${pair#*:}" >> "$file"
+done
+cat >> controller.env <<EOF
+MYSQL_HOST=127.0.0.1
+MYSQL_PORT=3306
+MYSQL_DATABASE=sonic
+MYSQL_USERNAME=sonicapp
+MYSQL_PASSWORD=$dbpass
+NORMAL_USER_ENABLE=true
+LDAP_USER_ENABLE=false
+PERMISSION_ENABLE=true
+PERMISSION_SUPER_ADMIN=sonic
+REGISTER_ENABLE=true
+EOF
+mysql <<SQL
+CREATE DATABASE sonic CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'sonicapp'@'127.0.0.1' IDENTIFIED BY '$dbpass';
+GRANT ALL ON sonic.* TO 'sonicapp'@'127.0.0.1';
+SQL
+echo 'Database and configuration ready'
+SETUP
+```
+
+**检查**　看到 `Database and configuration ready` 后运行 `sudo ls -l /etc/sonic-native`，应有六个仅 root 可读写的文件。`app.env` 只在这一步用作模板。以后要改配置，请编辑对应的服务文件。若中途出错，保留已生成的文件，按报错修复，避免重建账号或让密码前后不一致。
+
+**最容易填反的两个端口**　`SERVER_PORT` 是每个 Java 进程自己监听的端口。`SONIC_SERVER_PORT` 是浏览器取附件的入口。比如 Folder 监听 `13075`，返回给浏览器的图片地址仍要经过 `13072`。可对照 [Folder 配置](https://github.com/SonicCloudOrg/sonic-server/blob/v2.7.2/sonic-server-common/src/main/resources/application-sonic-server-folder.yml)。
+
+## 4 启动四个 Java 服务
+
+一份 systemd 模板启动四个进程。比如 `sonic-native@controller` 会读 `discovery.env` 和 `controller.env`，再运行 `sonic-server-controller.jar`。整个代码框一起复制，保留第一行的引号和末尾独占一行的 `UNIT`。
+
+```bash
+sudo tee /etc/systemd/system/sonic-native@.service >/dev/null <<'UNIT'
 [Unit]
 Description=Sonic %i
-After=network.target
+After=network.target mysql.service
+Wants=mysql.service
 
 [Service]
 User=sonicnative
@@ -141,74 +215,140 @@ ExecStart=/usr/lib/jvm/java-17-openjdk-amd64/bin/java \
 Restart=on-failure
 RestartSec=8
 UMask=0077
+NoNewPrivileges=yes
 
 [Install]
 WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl enable --now sonic-native@eureka
 ```
 
-- 公共文件放 `SONIC_EUREKA_HOST`、`SONIC_EUREKA_PORT` 和 Eureka 的认证配置。Gateway、Controller 和 Folder 使用一致的 `SECRET_KEY` 和 `EXPIRE_DAY`。
-- Controller 的单元覆盖文件单独加载 `database.env`，提供 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USERNAME` 和 `MYSQL_PASSWORD`。迁移保留了原账号，我用 `REGISTER_ENABLE=false` 关闭了公开注册。密钥配置文件只允许系统管理员读取。
-- 三个业务服务都排在 Eureka 之后，Controller 还要等待 MySQL。数据库和 Nginx 各有自己的单元。Nginx 在启动前检查配置，运行时保持前台模式。
+先等注册中心启动。运行 `sudo ss -lntp | grep ':18761 '`，看到回环地址上的监听后，再启动其他三个服务。
 
-</details>
+| Ubuntu 服务 | 端口 | 负责什么 |
+| --- | --- | --- |
+| MySQL | 3306 | 保存用户、用例和结果 |
+| Eureka | 18761 | 让网关找到后端服务 |
+| Controller | 13074 | 登录、调度和报告 |
+| Folder | 13075 | 截图和附件 |
+| Gateway | 13073 | 把请求分发给后端 |
+| Nginx | 13072 | 第 5 步配置的统一入口 |
 
-我从 Ubuntu 的 Nginx 1.24 软件包单独取出二进制文件，使用专用配置托管静态文件，Vue 路由回退到 `index.html`。下面是回环入口的关键配置。`proxy_pass` 末尾的斜杠会让 [Nginx 替换匹配到的路径前缀](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_pass)，所以 Gateway 收到的是 `/api/controller/…`。Agent 还要用 [WebSocket 升级头](https://nginx.org/en/docs/http/websocket.html)。
+```bash
+sudo systemctl enable --now sonic-native@{controller,folder,gateway}
+systemctl is-active sonic-native@{eureka,controller,folder,gateway}
+sudo ss -lntp | grep -E ':(3306|18761|1307[3-5])\b'
+sudo mysql sonic -e 'SHOW TABLES;'
+```
 
-```nginx
-# http 块内
-map $http_upgrade $connection_upgrade {
+**检查**　等到出现四行 `active`、五个端口都有监听，表清单里能看到 `users` 和 `results`。Controller 会按 [JDBC 配置](https://github.com/SonicCloudOrg/sonic-server/blob/v2.7.2/sonic-server-common/src/main/resources/application-jdbc.yml)初始化表。刚启动时进程可能已经显示 `active`，但还没有建完表或注册到 Eureka。稍等再查，持续为空再看 Controller 日志。
+
+## 5 配置 Nginx 并验证两个接口
+
+浏览器只访问 `13072`。Nginx 直接提供网页，把 `/server/` 开头的请求转给 Gateway。下面的 `'NGINX'` 要保留引号，否则 Shell 会提前展开 `$uri` 等变量。
+
+```bash
+sudo tee /etc/nginx/conf.d/sonic.conf >/dev/null <<'NGINX'
+map $http_upgrade $sonic_connection {
     default upgrade;
     ''      close;
 }
 server {
     listen 127.0.0.1:13072;
     root /opt/sonic-native/web;
-    location / { try_files $uri $uri/ /index.html; }
+    index index.html;
+    client_max_body_size 100m;
+    access_log off;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
     location /server/ {
         proxy_pass http://127.0.0.1:13073/;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Connection $sonic_connection;
         proxy_read_timeout 3600s;
     }
 }
+NGINX
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
-装好单元和配置后，我用 Bash 启用六个服务。等注册完成，再从同一个入口分别访问 Controller 和 Folder。
+看到 `test is successful` 后，检查一次页面和两条真实的后端路由。**首页返回 200 只能证明能取到网页。** 我曾经在这一步打开了登录页，后台却一直显示「准备中」。
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now sonic-native-mysql \
-  sonic-native@{eureka,controller,gateway,folder} sonic-native-web
-
-base=http://127.0.0.1:13072
-for name in controller folder; do
-  curl -fsS "$base/server/api/$name/v3/api-docs" |
-    python3 -c '
+(
+  set -eo pipefail
+  base=http://127.0.0.1:13072
+  curl -fsS -o /dev/null -w 'Web %{http_code}\n' "$base/"
+  for name in controller folder; do
+    curl -fsS --max-time 15 "$base/server/api/$name/v3/api-docs" |
+      python3 -c '
 import json, sys
 doc = json.load(sys.stdin)
-print(sys.argv[1], doc["openapi"], len(doc["paths"]))
+print(sys.argv[1], doc["openapi"], len(doc["paths"]), "paths")
 ' "$name"
-done
+  done
+  curl -fsS "$base/server/api/controller/users/loginConfig"
+)
 ```
 
-我把六个服务全部停止再启动后，两个接口都返回 OpenAPI 3.0.1，分别有 104 和 4 条路径。登录后，我还抽查了旧报告。第 3 份仍然显示失败，正好保留了当时故意写错标题的那次断言。
+**检查**　第一行应为 `Web 200`。我部署的 v2.7.2 返回 `controller 3.0.1 104 paths` 和 `folder 3.0.1 4 paths`。最后一行应含业务码 `2000` 和 `"registerEnable":true`。两条接口都拿到 JSON 后再开浏览器，排错会简单很多。
 
-## 从 Mac 接入真机
+## 6 登录控制台并关闭注册
 
-[Agent 的连接代码](https://github.com/SonicCloudOrg/sonic-agent/blob/v2.7.2/src/main/java/org/cloud/sonic/agent/transport/TransportConnectionThread.java#L42-L56)会主动向 Server 建立 WebSocket 连接。我先在 Mac 上做一次 [SSH 本地转发](https://man.openbsd.org/ssh.1#L)，把 Mac 的 13072 接到 Ubuntu 的 13072。下例的 `sonic-host` 代表已经核对过主机指纹、能正常登录的 SSH 别名。
+切到**本机终端 B**，把最后一行的登录目标换成第 1 步使用的 SSH 地址。首次连接先核对主机指纹。
 
 ```bash
 ssh -NT -o ExitOnForwardFailure=yes \
   -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
-  -L 127.0.0.1:13072:127.0.0.1:13072 sonic-host
+  -L 127.0.0.1:13072:127.0.0.1:13072 \
+  ubuntu@你的服务器地址
 ```
 
-保留这个终端，在 Mac 打开 `http://127.0.0.1:13072/`。能登录并看到迁回来的报告，就可以配置连接手机的进程了。
+这个窗口会一直等待，保持它打开。[SSH 转发参数](https://man.openbsd.org/ssh.1#L)中，左边的 `127.0.0.1:13072` 是你面前的电脑，右边的是 Ubuntu。在本机浏览器输入 `http://127.0.0.1:13072/`。
 
-1. **取 Key。** 进入「设备中心 → Agent 中心」。迁移后我复用原有记录，第一次接入可以新增 Agent。把 Key 写到本机私有配置里，避免把带 Key 的连接日志贴出来。
-2. **装配运行目录。** 将构建好的 `sonic-agent-macosx-arm64.jar` 复制回 Mac，核对 SHA-256。保留[同版本 macOS ARM64 发布包](https://github.com/SonicCloudOrg/sonic-agent/releases/tag/v2.7.2)的 `config/`、`plugins/` 和 `mini/` 等配套目录。[这版 Agent 启动时会放宽工作目录权限](https://github.com/SonicCloudOrg/sonic-agent/blob/v2.7.2/src/main/java/org/cloud/sonic/agent/tools/EnvCheckTool.java#L97)，我把它放在仅自己可访问的父目录中，启动后再收紧子目录权限。
-3. **填两组地址。** 编辑 `config/application-sonic-agent.yml`，按下面的示例替换 [sonic 配置段](https://github.com/SonicCloudOrg/sonic-agent/blob/v2.7.2/config/application-sonic-agent.yml)，保留其余模块。这里的 `server` 指向 SSH 入口，`agent` 是 Mac 自己的监听地址。
+1. 选择「注册」，用户名填写 **`sonic`**，设置独立的强密码并保存。这个名字来自第 3 步的 `PERMISSION_SUPER_ADMIN`，[权限过滤器](https://github.com/SonicCloudOrg/sonic-server/blob/v2.7.2/sonic-server-controller/src/main/java/org/cloud/sonic/controller/config/PermissionFilter.java#L85)按用户名判断管理员。建 MySQL 账号时还没有创建网页账号。
+2. 登录后在首页新建一个测试项目，例如「我的第一台手机」。能进入项目，说明账号、权限和数据库写入都能用。
+3. 回到**终端 A**，关闭注册并重启 Controller。短暂的 503 可以等服务重新注册后再查。
+
+```bash
+sudo sed -i 's/^REGISTER_ENABLE=true$/REGISTER_ENABLE=false/' /etc/sonic-native/controller.env
+sudo systemctl restart sonic-native@controller
+```
+
+等第 5 步的检查重新通过，确认这次 `registerEnable` 已变成 **`false`**。退出再登录一次，确认项目仍在。
+
+> **到这里，Linux 平台就部署好了。** 下次使用只需重开 SSH 隧道。关闭终端 B 会断开本机访问，Ubuntu 上的服务仍由 systemd 管理。
+
+## 7 在 Mac 上接入 Android 手机
+
+下面用 Apple Silicon Mac，浏览器和 SSH 隧道都在这台 Mac 上。**手机用 USB 接 Mac，Agent 也在 Mac 上运行。** 它会[主动连接服务器](https://github.com/SonicCloudOrg/sonic-agent/blob/v2.7.2/src/main/java/org/cloud/sonic/agent/transport/TransportConnectionThread.java#L42-L56)，不需要给云服务器开放手机端口。
+
+### 准备 Agent 目录
+
+在控制台进入「设备中心 → Agent 中心」，新增 Agent，保管好生成的 Key。打开 Mac 的**终端 C**，用 `uname -m` 确认显示 `arm64`。下面用 [Homebrew](https://brew.sh/) 安装 [JDK 17](https://formulae.brew.sh/formula/openjdk@17)，如果没有 `brew` 命令，先按官网说明安装 Homebrew。
+
+下载 [v2.7.2 官方发布包](https://github.com/SonicCloudOrg/sonic-agent/releases/tag/v2.7.2)，保留配套的 `config`、`mini`、`plugins` 和 JAR。[这版 Agent 启动时会递归放宽当前目录权限](https://github.com/SonicCloudOrg/sonic-agent/blob/v2.7.2/src/main/java/org/cloud/sonic/agent/tools/EnvCheckTool.java#L97)，所以要用独立的私有父目录。不要在家目录、下载目录或项目根目录直接启动。
+
+```bash
+brew install openjdk@17
+(
+  set -e
+  mkdir -m 700 "$HOME/sonic-private"
+  cd "$HOME/sonic-private"
+  curl -fL -o agent.zip \
+    https://github.com/SonicCloudOrg/sonic-agent/releases/download/v2.7.2/sonic-agent-v2.7.2-macosx_arm64.zip
+  unzip -q agent.zip -d agent
+  cd agent
+  ls -d config mini plugins sonic-agent-macosx-arm64.jar
+  chmod u+x plugins/{adb,sonic-android-supply,sonic-ios-bridge,sonic-go-mitmproxy}
+)
+```
+
+上面仅在首次解压时运行。确认四项都存在，再执行 `nano "$HOME/sonic-private/agent/config/application-sonic-agent.yml"`。只替换文件顶部的 `sonic` 部分，保留后面的 `modules`。用空格缩进，把 Key 换成控制台里刚生成的值。按 Control + O、回车保存，Control + X 退出。
 
 ```yaml
 sonic:
@@ -218,48 +358,103 @@ sonic:
   agent:
     host: 127.0.0.1
     port: 17777
-    key: "替换为控制台生成的 Key"
+    key: "在这里填入自己的 Agent Key"
 ```
 
-给手机开启 [USB 调试](https://developer.android.com/tools/adb#Enabling)，解锁后确认这台 Mac 的授权。另开终端，在 Agent 目录执行下面的命令。我用 Homebrew 安装的 JDK 17 和 Python，Android SDK 位于用户目录下。先执行到 `adb devices -l`，目标手机状态为 `device` 再启动 Agent。
+### 先看 USB 再看平台
+
+在自己可测试的 Android 手机上开启[开发者选项和 USB 调试](https://developer.android.com/tools/adb#Enabling)，用数据线连接，解锁并确认电脑授权。这里使用包内的 ADB，`unset` 只影响当前终端。
 
 ```bash
-export JAVA_HOME=/opt/homebrew/opt/openjdk@17
-export ANDROID_HOME="$HOME/Library/Android/sdk"
-export PATH="/opt/homebrew/opt/python/libexec/bin:$ANDROID_HOME/platform-tools:$PATH"
-adb devices -l
-"$JAVA_HOME/bin/java" -Dfile.encoding=UTF-8 \
-  -Dserver.address=127.0.0.1 -jar sonic-agent-macosx-arm64.jar
+cd "$HOME/sonic-private/agent" && unset ANDROID_HOME
+./plugins/adb devices -l
 ```
 
-日志出现 `server auth successful!` 后，我去控制台看了两处。Agent 中心确认进程已认证，设备中心确认 Redmi 显示 `ONLINE`。如果前者在线、后者缺失，就先查 USB 授权、ADB 和配套插件。第一次用这台 Redmi 做点击时还需要 MIUI 的「USB 调试（安全设置）」，具体步骤见[双端真机记录](/notes/sonic-device-testing/)。
+设备号后应显示 **`device`**。`unauthorized` 时先解锁确认授权，列表为空时先换数据线或 USB 口。确认没有其他 Agent 正在使用这部手机，再从**同一个终端**启动。
 
-**同一批 USB 手机一次只交给一个 Agent。** 两套控制台可以同时看报告。如果要从本地增强版切到云端，先结束远控，等套件跑完，停掉连接本地的 Agent，再启动上面这个进程。切回时顺序相反。两边端口不同，仍可能同时向同一部手机发操作。
+```bash
+(
+  set -e
+  cd "$HOME/sonic-private/agent"
+  test -f config/application-sonic-agent.yml
+  unset ANDROID_HOME
+  "$(brew --prefix openjdk@17)/bin/java" \
+    -Dfile.encoding=UTF-8 -Dserver.address=127.0.0.1 \
+    -jar sonic-agent-macosx-arm64.jar
+)
+```
 
-## 从新报告读回秒表截图
+**检查**　终端出现 `server auth successful!`，说明 Key 和连接通过了认证。再去「设备中心」确认手机为 `ONLINE`。看到认证成功后，另开 Mac 终端执行 `chmod -R go-rwx "$HOME/sonic-private/agent"` 收紧权限。保持隧道、Agent 和 Mac 唤醒，第一次点「马上使用」时按手机提示安装 Sonic 和 UiAutomator2 配套应用。
 
-我在云端触发了原有的 Android 时钟套件。Redmi 打开时钟，点「秒表」，断言标题为「秒表」，截图，再点「闹钟」，断言标题为「闹钟」。截图放在两个断言之间，因此手机停在闹钟页时，报告里应该留着秒表页。
+## 8 跑第一条带截图的用例
 
-| 检查项 | 迁移后的第 12 份报告 |
+第一次只验证一件事，**让报告里出现一张刚拍的手机截图**。先把测试手机停在不含私人信息的页面，确认已解锁。
+
+1. 在刚建的项目中新建 Android 用例，起名「截图冒烟」。进入「设备中心 → 马上使用 → UI 自动化」，选中项目并绑定这个用例。
+2. 添加步骤，在操作类型中选「获取截图」，保存。先退出远控，等设备从 `DEBUGGING` 回到 `ONLINE`。
+3. 回项目的「测试套件」，新增套件，只选择这条用例和这台设备，保存后运行一次。
+4. 打开「测试报告」里本次新生成的报告，确认收到 **1/1 台**结果、截图步骤成功、点击缩略图能打开原图。若任务通过但图打不开，直接查 Folder 和图片地址。
+
+**再加一个真实断言。** 我在中文 Redmi 上打开时钟，先确认起始页是「闹钟」，点「秒表」，读取页面标题并断言等于「秒表」，截图，再切回「闹钟」并断言。这样即使最后手机停在闹钟页，报告也会留下一张秒表截图。不同系统的元素定位可能不同，具体写法见[双端真机回归记录](/notes/sonic-device-testing/)。
+
+## 卡在哪一步就查哪一层
+
+| 现象 | 先做这项检查 |
 | --- | --- |
-| 任务是否收齐 | 预期 1 台，收到 1 台，结果 PASS |
-| 步骤是否执行 | 6 个用例步骤，含驱动和诊断事件共 11 条记录 |
-| 附件能否取回 | Folder 返回 HTTP 200，JPEG 为 55,877 字节 |
+| 刷新子页面出现 404 | 检查 Nginx 的 `try_files` 和 `web/index.html` |
+| 首页 200，接口 502 | 在 Ubuntu 用 `ss` 查 13073，确认 Gateway 已启动 |
+| 首页显示「后台准备中」，接口 503 | 先重试第 5 步。只有 Controller 失败就查数据库和 Controller，两个都失败就查 Eureka 和服务注册 |
+| JSON 解析遇到 `<` | 查看响应开头，可能拿到了前端 HTML。核对 `/server/` 代理与[路径替换规则](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_pass) |
+| 没有注册按钮 | 看 `loginConfig` 的 `registerEnable`。第 6 步完成后关闭注册是预期行为 |
+| SSH 提示地址已占用 | 在本机执行 `lsof -nP -iTCP:13072 -sTCP:LISTEN`，检查是否已有隧道。只改本地端口会影响截图地址 |
+| 能登录，Agent 却离线 | 在 Mac 打开同一控制台地址，检查 Key、启动目录和 Nginx 的 [WebSocket 升级头](https://nginx.org/en/docs/http/websocket.html) |
+| 手机在线，点击没反应 | 确认手机已解锁、辅助应用安装成功。我的 Redmi 还需开启「USB 调试（安全设置）」 |
+| 报告有结果，截图打不开 | 先在同一台 Mac 上打开图片链接。其他电脑上的 `127.0.0.1` 指向那台电脑自己 |
 
-接下来我给浏览器单独加了一个入口。[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/routing-to-tunnel/) 把 HTTPS 域名转到服务器本机的 13076，由 Nginx 先做入口认证，再进入 Sonic 登录页。Agent 继续走原来的 SSH 连接。匿名访问首页、API 和截图，实测都返回 401。
+在 Ubuntu 上查看最近的服务日志。比如只有 Controller 异常，就运行下面第一行。也可将 `controller` 换成 `gateway`、`folder` 或 `eureka`。日志可能包含登录令牌或 Agent Key，对外分享前先脱敏。
 
-还有开头那个地址问题。报告中的图片链接以 `http://127.0.0.1:13072/server/` 开头。我只在 HTTPS 代理返回响应时，把这个前缀改成当前站点的 HTTPS 地址，历史数据保持原样。这里有个容易漏掉的细节，报告可能以 `text/plain` 返回，所以 [Nginx 的替换规则](https://nginx.org/en/docs/http/ngx_http_sub_module.html#sub_filter_types)要同时覆盖它和 `application/json`，并让上游返回未压缩的内容。用公网入口再次读取第 12 份报告，拿到的 JPEG 同样是 55,877 字节。
+```bash
+sudo journalctl -u sonic-native@controller -n 80 --no-pager
+sudo journalctl -u mysql -n 40 --no-pager
+sudo tail -n 30 /var/log/nginx/error.log
+```
 
-## 让浏览器接到实时画面
+## 从旧环境迁移时的三个坑
 
-看报告时浏览器只需要访问云端。点设备卡片上的「马上使用」时，浏览器还要接收 Mac 上的实时画面，并把点击传回手机。给浏览器一个 `127.0.0.1:17777` 的地址，它还是会去找自己。
+下面是我从六个 Docker 容器迁到 Ubuntu 的现场记录。**全新安装到第 8 步就结束了。** 原机器为避开旧实例，单独运行 MySQL 8.0.46，端口用 `13306`。上面的空机教程简化为发行版服务和 `3306`，首次验收也简化成一条截图用例。下面的数字来自迁移实测。
 
-为此我在公网入口增加了一个专用页面和中继，在独立的 Agent 源码副本里加入投屏扩展。这一段需要额外开发。只想接入真机跑套件、查看报告，用前面的官方版 Agent 就够了。
+<details class="sonic-script">
+<summary>只导出数据库，旧报告里的图片会丢</summary>
 
-- 浏览器通过同域 [WSS](https://developers.cloudflare.com/network/websockets/) 连接中继。除入口认证外，还检查页面来源、Sonic 登录状态、设备归属和占用状态。
-- Mac 在现有 SSH 连接上增加[反向转发](https://man.openbsd.org/ssh.1#R)，把云端仅供中继访问的 Unix 套接字连到 Mac 回环端口 17777。外网访问者无需安装 ADB，Mac 要保持唤醒、联网和 USB 授权。
-- 扩展通过 [scrcpy-server 5.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.1) 采集 Android 的 H.264 画面，浏览器用 WebCodecs 解码。只转发触控、限定按键和文字输入，公网入口不开放原始 Agent 接口和远程 ADB。
+我先暂停调度，等套件和远控结束，停 Web 和四个 Java 容器，保留 MySQL 5.7 做一致性导出。一起保存 SQL、逐表行数、配置和 `imageFiles`、`keepFiles`、`recordFiles`、`packageFiles`。新库导入后，把四个目录放回 Java 工作目录，再比对行数和文件校验值。此次 37 张表行数一致，4 张历史截图核验通过。
 
-最后我用独立的 Chrome 会话从 HTTPS 入口登录。Redmi（Android 13）显示 576 × 1280 的实时画面。我在投屏上从闹钟点到秒表，再点回闹钟，两次都在真机控件树里核对标题和选中状态。realme（Android 17）显示 580 × 1280 的画面，这台只检查了连接和释放。iPhone 当时离线，本次没有验证 iOS 远控。
+旧卷只覆盖到报告 #11。迁移后新跑的 #12 收到 1/1 台，6 个时钟用例步骤通过，连同驱动和诊断事件共 11 条记录。通过 Folder 读回的秒表截图为 55,877 字节。回退前要重新停写，把新增数据和附件单独备份。两份备份都留在同一台主机上仍有风险，另存一份到异机。
 
-关闭投屏后，两台 Android 都从 `DEBUGGING` 回到了 `ONLINE`。等到这个状态出现，我才把手机交给下一轮自动化。
+</details>
+
+<details class="sonic-script">
+<summary>库是 utf8mb4，写入表情仍然报 1366</summary>
+
+旧 SQL 带回了原来的列定义。写入 `Hello مرحبا 🙂` 时，旧的 `utf8mb3` 列存不下最后一个字符。用 `sudo mysql sonic` 进入目标库再查列。
+
+```sql
+SELECT TABLE_NAME, COLUMN_NAME, CHARACTER_SET_NAME, COLLATION_NAME
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME IN ('steps', 'elements', 'global_params', 'result_detail')
+  AND CHARACTER_SET_NAME IS NOT NULL
+ORDER BY TABLE_NAME, ORDINAL_POSITION;
+```
+
+我先备份、停写，在副本检查索引长度、唯一值和类型，再将这四张表涉及的文本列转换为 `utf8mb4`，并复核行数和临时表读写。[MySQL 整表转换](https://dev.mysql.com/doc/refman/8.0/en/alter-table.html)可能改变列类型，先检查再处理。
+
+</details>
+
+<details class="sonic-script">
+<summary>另一台电脑能打开控制台，却看不到截图或实时画面</summary>
+
+从[单机部署](/notes/sonic-macos-deploy/)改成跨机器访问后，我给浏览器另外加了带认证的 HTTPS 入口，Agent 继续走 SSH。代理把报告里的图片地址换成浏览器可访问的地址，原库保持不变。报告可能返回 `text/plain`，也可能是 `application/json`，要同时处理，并让上游返回未压缩的内容。通过 HTTPS 再次下载报告 #12 的截图，仍为 55,877 字节。
+
+实时投屏还有一条从浏览器到 Agent 的连接。我的异地演示用到了单独开发的中继和投屏扩展。第 7 步的回环配置适用于浏览器和 Agent 在同一台 Mac 上的场景，不能把云端控制台能登录当作异地远控已经可用。
+
+</details>
